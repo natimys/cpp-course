@@ -2,7 +2,7 @@
  * clang-in-browser: compile and run C and C++ in a browser Web Worker with Clang/LLD 21 compiled to
  * WebAssembly (YoWASP). The program is compiled to wasm32-wasi in memory and run with a minimal WASI
  * host (stdin, stdout, stderr, clocks, randomness; no file system, no network). The toolchain
- * (~23 MB compressed) is downloaded from jsDelivr on the first run and kept for later runs. The page
+ * is downloaded from this site on the first run and kept for later runs. The page
  * should terminate the worker on a timeout or when the user presses Stop.
  *
  * Protocol: page → { type: 'run', code, stdin, language: 'c' | 'cpp', standard?: 'c89' | … | 'c23' (C only) }
@@ -14,7 +14,7 @@
 import { createWasi } from './wasi-host.mjs';
 
 // The YoWASP build of Clang/LLD. scripts/build-assets.mjs builds the precompiled header for this exact version.
-const CLANG_BASE = 'https://cdn.jsdelivr.net/npm/@yowasp/clang@21.1.4-3/';
+const CLANG_VERSION = '21.1.4-3';
 const MAX_OUTPUT_CHARS = 200000;
 
 const LANGUAGES = {
@@ -114,7 +114,7 @@ async function gunzip(bytes) {
 function loadPch() {
   pchFiles ??= (async () => {
     const manifest = JSON.parse(new TextDecoder().decode(await fetchBytes('manifest.json')));
-    if (!CLANG_BASE.includes(`@${manifest.clang}/`)) return null;
+    if (manifest.clang !== CLANG_VERSION) return null;
     const [header, pch] = await Promise.all([fetchBytes(`${PCH}.hpp`), fetchBytes(`${PCH}.pch.gz`).then(gunzip)]);
     pchReady = { [`${PCH}.hpp`]: header, [`${PCH}.pch`]: pch };
     return pchReady;
@@ -173,7 +173,7 @@ self.onmessage = async (event) => {
     self.postMessage({ type: 'status', status: 'busy' });
     if (!toolchain) {
       self.postMessage({ type: 'status', status: 'loading' });
-      toolchain = await import(`${CLANG_BASE}gen/bundle.js`);
+      toolchain = await import('./toolchain/bundle.js');
     }
     emit('system', `Compiling ${LANGUAGES[language].file} with Clang 21 (${flags.join(' ')})…\n`);
     const binary = await compile(language, String(data.code), flags);

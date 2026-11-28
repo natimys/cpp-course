@@ -1,0 +1,44 @@
+<!doctype html><meta charset="utf-8"><pre id="result">starting</pre><script type="module">
+// Serve this file at /cpp-course/ with COOP/COEP; symlink lsp/ to public/lsp/.
+const out = document.querySelector('#result');
+const worker = new Worker('./lsp/clangd-worker.js', { type: 'module' });
+const uri = 'file:///home/web_user/test.cpp';
+let diagnostics = null, completion = null, hover = null;
+const send = message => worker.postMessage({ kind: 'lsp', message: { jsonrpc: '2.0', ...message } });
+const fail = message => { out.textContent = 'FAIL ' + message; worker.terminate(); };
+worker.onerror = event => fail(event.message);
+worker.onmessage = ({ data }) => {
+  if (data.kind === 'error') return fail(data.message);
+  if (data.kind === 'state') out.textContent = data.message;
+  if (data.kind === 'ready') send({ id: 1, method: 'initialize', params: {
+    processId: null, rootUri: 'file:///home/web_user',
+    capabilities: { general: { positionEncodings: ['utf-16'] }, textDocument: { completion: { completionItem: { snippetSupport: false } } } },
+    workspaceFolders: [{ uri: 'file:///home/web_user', name: 'workspace' }],
+  } });
+  if (data.kind !== 'lsp') return;
+  const m = data.message;
+  if (m.error) return fail(JSON.stringify(m));
+  if (m.id === 1 && m.result) {
+    send({ method: 'initialized', params: {} });
+    send({ method: 'textDocument/didOpen', params: { textDocument: {
+      uri, languageId: 'cpp', version: 1,
+      text: '#include <iostream>\nint main(){ int значение = 42; std::cout << значение; return missing_name; }',
+    } } });
+    send({ id: 2, method: 'textDocument/completion', params: { textDocument: { uri }, position: { line: 1, character: 38 } } });
+    send({ id: 3, method: 'textDocument/hover', params: { textDocument: { uri }, position: { line: 1, character: 16 } } });
+  } else if (m.method === 'textDocument/publishDiagnostics') {
+    diagnostics = m.params.diagnostics;
+  } else if (m.id === 2) completion = m.result;
+  else if (m.id === 3) hover = m.result;
+  else if (m.method && m.id !== undefined) send({ id: m.id, result: null });
+  if (diagnostics && completion && hover) {
+    const errors = diagnostics.filter(d => d.severity === 1);
+    if (errors.length !== 1 || !errors[0].message.includes('missing_name')) return fail(JSON.stringify(diagnostics));
+    const items = Array.isArray(completion) ? completion : completion.items;
+    if (!items?.length) return fail('completion empty');
+    out.textContent = 'PASS: UTF-8 LSP, iostream diagnostics, completion and hover';
+    worker.terminate();
+  }
+};
+worker.postMessage({ kind: 'start', wasmUrl: new URL('./lsp/clangd.wasm', location.href).href });
+</script>

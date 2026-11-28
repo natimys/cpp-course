@@ -20,8 +20,20 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      - run: node scripts/fetch-clangd.mjs
+      - run: node scripts/test-clangd-assets.mjs
+      - run: node scripts/fetch-compiler.mjs
+      - run: node scripts/test-compiler-assets.mjs
       - run: npm run build
+      - run: node --test tests/test_clangd_preparation.mjs tests/test_compiler_preparation.mjs
       - run: python3 -m unittest discover -s tests -v
+      - name: Install Chrome for browser E2E
+        id: chrome
+        uses: browser-actions/setup-chrome@v1
+      - name: Test built site in Chromium (without isolation headers)
+        env:
+          CHROME_BIN: ${{ steps.chrome.outputs.chrome-path }}
+        run: node tests/browser-e2e.mjs
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

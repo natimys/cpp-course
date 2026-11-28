@@ -2,3 +2,5 @@ node_modules/
 dist/
 .astro/
 __pycache__/
+# Generated and hash-verified by scripts/fetch-compiler.mjs
+public/cpp-compiler/toolchain/

@@ -14,7 +14,11 @@ const showCompiler = page === 'index' || page === '';
       <hr />
       <h2>Попробуй сам: компилятор в браузере</h2>
       <p>Напиши первую программу прямо здесь: для этого не нужно устанавливать компилятор. Исходный код остаётся в браузере.</p>
-      <Compiler />
+      <Compiler
+        instanceId="home-intro"
+        title="Первая программа на C++"
+        initialCode={'#include <iostream>\n#include <string>\n\nint main() {\n    std::string name;\n    std::cout << "Как тебя зовут? ";\n    std::getline(std::cin, name);\n    std::cout << "Привет, " << name << "!\\n";\n}'}
+      />
       <p>Для полноценной разработки установи инструменты по инструкции <a href="/cpp-course/installation/">в разделе «Установка»</a>. Подробнее о возможностях песочницы — <a href="/cpp-course/compiler/">на странице компилятора</a>.</p>
     </>
   )}

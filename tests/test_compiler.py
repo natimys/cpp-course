@@ -30,20 +30,21 @@ class BrowserCompilerTest(unittest.TestCase):
 
     def test_built_compiler_page_and_static_worker_exist(self):
         page = ROOT / 'dist/compiler/index.html'
-        worker = ROOT / 'dist/cpp-compiler/clang-worker.mjs'
         self.assertTrue(page.is_file())
-        self.assertTrue(worker.is_file())
         text = page.read_text()
-        self.assertIn('Код программы', text)
         self.assertIn('Скомпилировать и запустить', text)
-        self.assertIn('new Worker(`/cpp-course/cpp-compiler/clang-worker.mjs`', text)
+        self.assertIn('Monaco', text)
+        self.assertNotIn('Compiler Explorer', text)
+        self.assertTrue((ROOT / 'dist/coi-serviceworker.min.js').is_file())
+        self.assertTrue((ROOT / 'dist/cpp-compiler/clang-worker.mjs').is_file())
 
     def test_landing_page_contains_the_interactive_compiler(self):
         page = ROOT / 'dist/index.html'
         self.assertTrue(page.is_file())
         text = page.read_text()
         self.assertIn('Попробуй сам: компилятор в браузере', text)
-        self.assertIn('cpp-compiler/clang-worker.mjs', text)
+        self.assertIn('data-cpp-compiler', text)
+        self.assertNotIn('clangd.guyutongxue.site', text)
 
 
 if __name__ == '__main__':

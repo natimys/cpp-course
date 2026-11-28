@@ -6,7 +6,10 @@ export default defineConfig({
   base: '/cpp-course',
   integrations: [starlight({
     title: 'Курс C++',
-    components: { MarkdownContent: './src/components/CompilerLayout.astro' },
+    components: {
+      MarkdownContent: './src/components/CompilerLayout.astro',
+      Head: './src/components/Head.astro',
+    },
     defaultLocale: 'ru',
     locales: { root: { label: 'Русский', lang: 'ru' } },
     sidebar: [

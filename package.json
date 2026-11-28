@@ -4,14 +4,17 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "predev": "node scripts/fetch-clangd.mjs && node scripts/fetch-compiler.mjs",
     "dev": "astro dev",
+    "prebuild": "node scripts/fetch-clangd.mjs && node scripts/fetch-compiler.mjs",
     "build": "astro build",
     "preview": "astro preview"
   },
   "dependencies": {
     "@astrojs/markdown-remark": "7.3.0",
     "@astrojs/starlight": "0.43.2",
-    "astro": "7.4.13"
+    "astro": "7.4.13",
+    "monaco-editor": "0.58.0"
   },
   "overrides": {
     "@astrojs/compiler-rs": "0.5.2",

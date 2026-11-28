@@ -1,0 +1,212 @@
+// Real Chromium smoke test against the built GitHub Pages site, without isolation headers.
+// Usage: npm ci && node scripts/fetch-clangd.mjs && node scripts/fetch-compiler.mjs &&
+//        npm run build && CHROME_BIN=/path/to/chrome node tests/browser-e2e.mjs
+// Node 24+ is required. Runtime assets are served from the built site.
+// Set E2E_MULTI_ONLY=1 to run only the two-instance scenario.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createReadStream, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist');
+const profile = mkdtempSync(path.join(os.tmpdir(), 'cpp-course-e2e-'));
+const chromeBin = process.env.CHROME_BIN || 'google-chrome';
+const timeout = Number(process.env.E2E_TIMEOUT_MS || 240000);
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
+let chrome, socket, server, closing = false;
+let chromeLog = '';
+let fatal;
+
+async function main() {
+  assert.ok(existsSync(path.join(root, 'compiler/index.html')), 'dist/compiler/index.html missing: build the site first');
+  // Make a second SSR-equivalent instance from the actual built markup, without
+  // modifying dist or course content. Astro's instance id is the sole source of
+  // the section's generated element ids and their label references.
+  const html = readFileSync(path.join(root, 'compiler/index.html'), 'utf8');
+  const sections = [...html.matchAll(/<section\b[^>]*\bdata-cpp-compiler\b[^>]*>[\s\S]*?<\/section>/g)];
+  assert.equal(sections.length, 1, 'fixture requires exactly one built compiler section');
+  const section = sections[0][0];
+  const instanceId = section.match(/\bdata-instance="([^"]+)"/)?.[1];
+  assert.ok(instanceId && /^[\w-]+$/.test(instanceId), 'fixture needs a safe generated instance id');
+  const secondSection = section.replaceAll(instanceId, `${instanceId}-fixture-2`);
+  const multiHtml = html.replace(section, section + secondSection);
+  server = http.createServer((req, res) => {
+    try {
+      const pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+      if (!pathname.startsWith('/cpp-course/')) { res.writeHead(404).end(); return; }
+      if (pathname === '/cpp-course/compiler-multi/') {
+        res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Length': Buffer.byteLength(multiHtml), 'Cache-Control': 'no-cache' });
+        res.end(multiHtml); return;
+      }
+      let file = path.resolve(root, pathname.slice('/cpp-course/'.length));
+      if (file !== root && !file.startsWith(root + path.sep)) { res.writeHead(403).end(); return; }
+      if (statSync(file).isDirectory()) file = path.join(file, 'index.html');
+      const size = statSync(file).size;
+      res.writeHead(200, { 'Content-Type': mime[path.extname(file)] || 'application/octet-stream', 'Content-Length': size, 'Cache-Control': 'no-cache' });
+      createReadStream(file).on('error', () => res.destroy()).pipe(res);
+    } catch { res.writeHead(404).end('not found'); }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = `http://127.0.0.1:${server.address().port}/cpp-course/compiler/`;
+  const response = await fetch(url);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.has('cross-origin-opener-policy'), false, 'origin must not inject COOP');
+  assert.equal(response.headers.has('cross-origin-embedder-policy'), false, 'origin must not inject COEP');
+
+  chrome = spawn(chromeBin, ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  chrome.stderr.on('data', data => { chromeLog = (chromeLog + data).slice(-8000); });
+  chrome.on('error', error => { fatal = error; });
+  chrome.on('exit', (code, signal) => { if (!closing) fatal = new Error(`Chromium exited unexpectedly: ${code ?? signal}`); });
+  let port;
+  const until = Date.now() + timeout;
+  while (!port && Date.now() < until) {
+    if (fatal) throw fatal;
+    try { port = (await (await import('node:fs/promises')).readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]; }
+    catch { await pause(250); }
+  }
+  assert.ok(port, `Chromium did not start. stderr: ${chromeLog}`);
+  let page;
+  while (!page && Date.now() < until) {
+    if (fatal) throw fatal;
+    const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    page = pages.find(item => item.type === 'page');
+    if (!page) await pause(250);
+  }
+  assert.ok(page, `Chromium page missing: ${chromeLog}`);
+  socket = new WebSocket(page.webSocketDebuggerUrl);
+  await once(socket, 'open');
+  let id = 0;
+  const pending = new Map();
+  const exceptions = [];
+  socket.addEventListener('message', event => {
+    const msg = JSON.parse(event.data);
+    if (msg.id && pending.has(msg.id)) {
+      const item = pending.get(msg.id); pending.delete(msg.id);
+      if (msg.error) item.reject(new Error(JSON.stringify(msg.error))); else item.resolve(msg.result);
+    } else if (msg.method === 'Runtime.exceptionThrown') exceptions.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
+  });
+  const call = (method, params = {}) => new Promise((resolve, reject) => {
+    const n = ++id; pending.set(n, { resolve, reject }); socket.send(JSON.stringify({ id: n, method, params }));
+  });
+  const evaluate = async expression => {
+    const result = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+    return result.result.value;
+  };
+  async function wait(label, expression) {
+    const deadline = Date.now() + timeout;
+    let lastError;
+    while (Date.now() < deadline) {
+      if (fatal) throw fatal;
+      try { const value = await evaluate(expression); if (value) { console.log(`PASS ${label}`); return value; } }
+      catch (error) { lastError = error; }
+      await pause(500);
+    }
+    let state;
+    try { state = await evaluate(`({url:location.href, isolated:crossOriginIsolated, body:document.body?.innerText?.slice(-4000)})`); } catch {}
+    throw new Error(`${label} timed out; state=${JSON.stringify(state)}; last error=${lastError || 'none'}; Chromium stderr=${chromeLog}`);
+  }
+  await call('Page.enable'); await call('Runtime.enable');
+  if (!process.env.E2E_MULTI_ONLY) {
+    await call('Page.navigate', { url });
+    await wait('service worker isolation and visible Monaco', `(()=>{const s=document.querySelector('[data-cpp-compiler]');const r=s?.querySelector('.editor-frame')?.getBoundingClientRect();return !!(s?.dataset.mounted==='true' && navigator.serviceWorker.controller && crossOriginIsolated && s.querySelector('.monaco-editor .view-lines') && r?.width>0 && r?.height>0)})()`);
+    await wait('clangd initializes', `document.querySelector('.status')?.dataset.state==='ready'`);
+  }
+
+  const sectionAt = index => `document.querySelectorAll('[data-cpp-compiler]')[${index}]`;
+  async function setCode(code, index = 0, expectedMarker) {
+    const section = sectionAt(index);
+    await evaluate(`${section}.querySelector('.editor-frame').scrollIntoView({block:'center'})`);
+    await pause(300);
+    const point = await evaluate(`(()=>{const r=${section}.querySelector('.editor-frame').getBoundingClientRect();return {x:r.x+100,y:Math.min(innerHeight-50,Math.max(150,r.y+140))}})()`);
+    await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
+    await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
+    await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', modifiers: 2, windowsVirtualKeyCode: 65 });
+    await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', modifiers: 2, windowsVirtualKeyCode: 65 });
+    await call('Input.insertText', { text: code });
+    // The output should never be attributed to a failed editor insertion.
+    const marker = expectedMarker || (code.includes('missing_name') ? 'missing_name' : code.includes('twice=') ? 'twice=' : code.includes('hello from C++') ? 'hello from C++' : 'while');
+    await wait(`editor ${index + 1} accepts source`, `${section}.querySelector('.view-lines')?.innerText.replace(/\\u00a0/g,' ').includes(${JSON.stringify(marker)})`);
+  }
+  async function run(label, expectedStatus, expectedOutput, index = 0) {
+    const section = sectionAt(index);
+    await evaluate(`${section}.querySelector('.run').click()`);
+    await wait(`${label} completion`, `!${section}.querySelector('.run')?.disabled`);
+    const status = await evaluate(`${section}.querySelector('.run-status').textContent`);
+    const output = await evaluate(`${section}.querySelector('.output').innerText`);
+    assert.ok(status.includes(expectedStatus), `${label}: unexpected status: ${status}; output: ${output}`);
+    assert.match(output, expectedOutput, `${label}: unexpected output: ${output}`);
+  }
+
+  if (!process.env.E2E_MULTI_ONLY) {
+  await setCode('#include <iostream>\nint main(){ std::cout << missing_name; }');
+  await wait('clangd diagnostic', `document.querySelector('.problems')?.innerText.includes('missing_name')`);
+  await setCode('#include <iostream>\nint main(){ std::cout << "hello from C++\\n"; }');
+  await wait('clangd clears diagnostic', `document.querySelector('.status')?.textContent.includes('ошибок нет') && !document.querySelector('.problems')?.innerText.includes('missing_name')`);
+  await run('C++ stdout', 'код завершения 0', /hello from C\+\+/);
+  await setCode('#include <iostream>\nint main(){ int x; std::cin >> x; std::cout << "twice=" << x*2 << "\\n"; }');
+  await evaluate(`document.querySelector('.stdin').value='21\\n'`);
+  await run('C++ stdin', 'код завершения 0', /twice=42/);
+  await setCode('int main() { return missing_name; }');
+  await run('compiler failure', 'код завершения 1', /error:.*missing_name/i);
+  await setCode('int main() { while(true) {} }');
+  await run('execution timeout', 'Время выполнения истекло', /тайм-ауту/);
+  await evaluate(`document.querySelector('.run').click()`);
+  await wait('stop enabled', `!document.querySelector('.stop')?.disabled`);
+  await evaluate(`document.querySelector('.stop').click()`);
+  await wait('stop ends execution', `document.querySelector('.run-status')?.textContent==='Остановлено' && !document.querySelector('.run').disabled && document.querySelector('.stop').disabled`);
+  assert.match(await evaluate(`document.querySelector('.output').innerText`), /Выполнение остановлено/);
+  }
+
+  await call('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/cpp-course/compiler-multi/` });
+  await wait('two mounted editors and isolation', `(()=>{const s=[...document.querySelectorAll('[data-cpp-compiler]')];return s.length===2 && crossOriginIsolated && !!navigator.serviceWorker.controller && s.every(e=>e.dataset.mounted==='true' && e.querySelector('.view-lines'))})()`);
+  const fixture = await evaluate(`(()=>{const s=[...document.querySelectorAll('[data-cpp-compiler]')]; const ids=[...document.querySelectorAll('[id]')].map(e=>e.id); return {instances:s.map(e=>e.dataset.instance), editorIds:s.map(e=>e.dataset.editorId), uniqueIds:new Set(ids).size===ids.length, labels:s.every(e=>[...e.querySelectorAll('label[for]')].every(l=>e.querySelector('#'+CSS.escape(l.htmlFor))))}})()`);
+  assert.equal(new Set(fixture.instances).size, 2, 'instance identities must differ');
+  assert.equal(new Set(fixture.editorIds).size, 2, 'editor identities must differ');
+  assert.ok(fixture.uniqueIds && fixture.labels, `fixture IDs and labels must be valid: ${JSON.stringify(fixture)}`);
+  await wait('both clangd instances initialize', `[...document.querySelectorAll('[data-cpp-compiler]')].every(s=>s.querySelector('.status')?.dataset.state==='ready')`);
+
+  await setCode('int main(){ return missing_alpha; }', 0, 'missing_alpha');
+  await setCode('int main(){ return missing_beta; }', 1, 'missing_beta');
+  assert.ok(await evaluate(`${sectionAt(0)}.querySelector('.view-lines').innerText.includes('missing_alpha')`), 'editing the second instance must not change the first source');
+  await wait('independent clangd diagnostics', `(()=>{const [a,b]=document.querySelectorAll('[data-cpp-compiler]'); const x=a.querySelector('.problems').innerText,y=b.querySelector('.problems').innerText; return x.includes('missing_alpha') && !x.includes('missing_beta') && y.includes('missing_beta') && !y.includes('missing_alpha')})()`);
+
+  const alpha = '#include <stdio.h>\nint main(){ int n; scanf("%d", &n); printf("alpha=%d\\n", n); }';
+  const beta = '#include <stdio.h>\nint main(){ int n; scanf("%d", &n); printf("beta=%d\\n", n); }';
+  await setCode(alpha, 0, 'alpha=');
+  await wait('first diagnostics clear without changing second', `(()=>{const [a,b]=document.querySelectorAll('[data-cpp-compiler]');return a.querySelector('.status').textContent.includes('ошибок нет') && b.querySelector('.problems').innerText.includes('missing_beta')})()`);
+  await setCode(beta, 1, 'beta=');
+  assert.ok(await evaluate(`${sectionAt(0)}.querySelector('.view-lines').innerText.includes('alpha=')`), 'second valid source must not replace first source');
+  await wait('both diagnostics clear independently', `[...document.querySelectorAll('[data-cpp-compiler]')].every(s=>s.querySelector('.status').textContent.includes('ошибок нет'))`);
+  await evaluate(`(()=>{const [a,b]=document.querySelectorAll('[data-cpp-compiler]');a.querySelector('.stdin').value='17\\n';b.querySelector('.stdin').value='29\\n'})()`);
+  await run('first instance compilation', 'код завершения 0', /alpha=17/, 0);
+  const before = await evaluate(`${sectionAt(0)}.querySelector('.output').innerText`);
+  assert.equal(await evaluate(`${sectionAt(1)}.querySelector('.output').innerText`), '', 'first run must not write to second output');
+  await run('second instance compilation', 'код завершения 0', /beta=29/, 1);
+  assert.equal(await evaluate(`${sectionAt(0)}.querySelector('.output').innerText`), before, 'second run must not change first output');
+  assert.ok(!before.includes('beta=') && !(await evaluate(`${sectionAt(1)}.querySelector('.output').innerText`)).includes('alpha='), 'outputs must not leak across instances');
+  console.log('PASS two independent compiler instances');
+  assert.deepEqual(exceptions, [], `uncaught page exceptions: ${JSON.stringify(exceptions)}`);
+  console.log('Browser E2E passed');
+}
+
+try { await main(); }
+catch (error) { console.error(error.stack || error); process.exitCode = 1; }
+finally {
+  closing = true;
+  socket?.close();
+  if (chrome && chrome.exitCode === null && chrome.signalCode === null) {
+    const exited = once(chrome, 'exit').catch(() => {});
+    chrome.kill('SIGTERM');
+    await Promise.race([exited, pause(5000)]);
+    if (chrome.exitCode === null && chrome.signalCode === null) { chrome.kill('SIGKILL'); await exited; }
+  }
+  if (server) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+  rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
