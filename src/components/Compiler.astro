@@ -27,7 +27,8 @@ const stdinId = `${safeId}-stdin`;
     <span class="editor-label">Исходный код C++</span>
     <span class="status" id={statusId} role="status" aria-live="polite">Загружаю Monaco и clangd…</span>
   </div>
-  <div class="editor-frame">
+  <!-- Monaco manages its own layout; exclude it from Starlight's markdown spacing. -->
+  <div class="editor-frame not-content">
     <div class="monaco-editor" id={editorId} aria-label="Редактор кода"></div>
   </div>
   <textarea class="initial-code" hidden>{initialCode}</textarea>

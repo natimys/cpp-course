@@ -3,6 +3,7 @@
 //        npm run build && CHROME_BIN=/path/to/chrome node tests/browser-e2e.mjs
 // Node 24+ is required. Runtime assets are served from the built site.
 // Set E2E_MULTI_ONLY=1 to run only the two-instance scenario.
+// Set E2E_VISUAL_ONLY=1 to check the home page and editor geometry only.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -113,12 +114,6 @@ async function main() {
     throw new Error(`${label} timed out; state=${JSON.stringify(state)}; last error=${lastError || 'none'}; Chromium stderr=${chromeLog}`);
   }
   await call('Page.enable'); await call('Runtime.enable');
-  if (!process.env.E2E_MULTI_ONLY) {
-    await call('Page.navigate', { url });
-    await wait('service worker isolation and visible Monaco', `(()=>{const s=document.querySelector('[data-cpp-compiler]');const r=s?.querySelector('.editor-frame')?.getBoundingClientRect();return !!(s?.dataset.mounted==='true' && navigator.serviceWorker.controller && crossOriginIsolated && s.querySelector('.monaco-editor .view-lines') && r?.width>0 && r?.height>0)})()`);
-    await wait('clangd initializes', `document.querySelector('.status')?.dataset.state==='ready'`);
-  }
-
   const sectionAt = index => `document.querySelectorAll('[data-cpp-compiler]')[${index}]`;
   async function setCode(code, index = 0, expectedMarker) {
     const section = sectionAt(index);
@@ -145,6 +140,32 @@ async function main() {
   }
 
   if (!process.env.E2E_MULTI_ONLY) {
+  for (const pageUrl of [`http://127.0.0.1:${server.address().port}/cpp-course/`, url]) {
+  await call('Page.navigate', { url: pageUrl });
+  await wait(`service worker isolation and visible Monaco on ${pageUrl}`, `(()=>{const s=document.querySelector('[data-cpp-compiler]');const r=s?.querySelector('.editor-frame')?.getBoundingClientRect();return !!(s?.dataset.mounted==='true' && navigator.serviceWorker.controller && crossOriginIsolated && s.querySelector('.monaco-editor .view-lines') && r?.width>0 && r?.height>0)})()`);
+  await setCode('int alpha = 1;\nint beta = 2;\nint gamma = 3;', 0, 'gamma');
+  const geometry = await evaluate(`(()=>{
+    const section=document.querySelector('[data-cpp-compiler]');
+    const lines=[...section.querySelectorAll('.view-line')];
+    const cursor=section.querySelector('.cursors-layer .cursor');
+
+    const rect=e=>{const r=e.getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right,height:r.height}};
+    const last=lines.at(-1), walker=document.createTreeWalker(last,NodeFilter.SHOW_TEXT);
+    let node, tail; while(node=walker.nextNode()) if(node.textContent.length) tail=node;
+    const range=document.createRange(); range.selectNodeContents(tail);
+    return {lines:lines.map(rect), cursor:rect(cursor), text:rect(range), frame:rect(section.querySelector('.editor-frame')), lineHeight:parseFloat(getComputedStyle(last).lineHeight)};
+  })()`);
+  assert.equal(geometry.lines.length, 3, `expected three rendered lines: ${JSON.stringify(geometry)}`);
+  for (let i = 1; i < geometry.lines.length; i++) {
+    assert.ok(Math.abs(geometry.lines[i].top - geometry.lines[i - 1].top - geometry.lineHeight) < 1, `text lines must be spaced by one line height: ${JSON.stringify(geometry)}`);
+  }
+  assert.ok(Math.abs(geometry.cursor.top - geometry.lines[2].top) < 1, `caret must align vertically with typed text: ${JSON.stringify(geometry)}`);
+  assert.ok(Math.abs(geometry.cursor.left - geometry.text.right) < 2, `caret must follow typed text: ${JSON.stringify(geometry)}`);
+  assert.ok(geometry.text.top >= geometry.frame.top && geometry.text.bottom <= geometry.frame.bottom, `typed text must be visible inside editor: ${JSON.stringify(geometry)}`);
+  console.log(`PASS typed Monaco text and caret geometry on ${pageUrl}`);
+  }
+  if (process.env.E2E_VISUAL_ONLY) return;
+  await wait('clangd initializes', `document.querySelector('.status')?.dataset.state==='ready'`);
   await setCode('#include <iostream>\nint main(){ std::cout << missing_name; }');
   await wait('clangd diagnostic', `document.querySelector('.problems')?.innerText.includes('missing_name')`);
   await setCode('#include <iostream>\nint main(){ std::cout << "hello from C++\\n"; }');
