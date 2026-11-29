@@ -25,6 +25,16 @@ python3 -m unittest discover -s tests -v
 
 ## Компонент компилятора
 
-`src/components/Compiler.astro` встраивает Monaco и браузерный clangd для диагностики и дополнений. Его worker и runtime находятся в `public/lsp/`; при сборке они попадают на сайт под его base path. Для clangd нужны WebAssembly threads и cross-origin isolation (на GitHub Pages её обеспечивает service worker). Заголовки clangd соответствуют Emscripten и могут отличаться от заголовков отдельного компилятора. Данные и исходный код пользователя не отправляются на сервер курса для диагностики. Подробности об источниках и лицензиях — в `public/lsp/README.md`.
+`src/components/Compiler.astro` встраивает Monaco, браузерный clangd и компилятор C++20. Пример использования в MDX (путь импорта зависит от расположения файла):
+
+```mdx
+import Compiler from '../../components/Compiler.astro';
+
+<Compiler initialCode={'#include <iostream>\n\nint main() {\n    std::cout << "Hello!\\n";\n}'} />
+```
+
+`initialCode` задаёт исходный текст редактора. Ввод для `std::cin` задаётся до запуска; вывод и ошибки компиляции отображаются в результате.
+
+Worker и runtime clangd находятся в `public/lsp/` и при сборке попадают на сайт под его base path. Для clangd нужны WebAssembly threads и cross-origin isolation (на GitHub Pages её обеспечивает service worker). Заголовки clangd соответствуют Emscripten и могут отличаться от заголовков отдельного компилятора. Исходный код компилируется в браузере и не отправляется на сервер курса. Подробности об источниках и лицензиях — в `public/lsp/README.md`.
 
 После изменений в ветке `main` GitHub Actions автоматически собирает и публикует сайт на GitHub Pages. Wiki остаётся отдельным архивом: дальнейшие изменения нужно вносить в `src/content/docs/`.

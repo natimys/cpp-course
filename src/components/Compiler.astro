@@ -9,24 +9,24 @@ const safeId = `${String(instanceId).replace(/[^a-zA-Z0-9_-]/g, '-')}-${crypto.r
 const editorId = `${safeId}-editor`;
 const statusId = `${safeId}-status`;
 const outputId = `${safeId}-output`;
-const outputLabelId = `${safeId}-output-label`;
 const stdinId = `${safeId}-stdin`;
+const stdinPanelId = `${safeId}-stdin-panel`;
 ---
 
 <section class="compiler" data-cpp-compiler data-instance={safeId} data-editor-id={editorId} aria-label={title} style={`--editor-height:${height}`}>
-  <div class="intro">
-    <div>
-      <p class="eyebrow">Интерактивная практика</p>
-      <h2>{title}</h2>
-      <p>Редактор Monaco с поддержкой диагностики и дополнения кода от clangd.</p>
-    </div>
-    <span class="standard">C++20 · clangd · WASM</span>
+  <div class="toolbar">
+    <button class="stdin-toggle" type="button" aria-label="Ввод программы (stdin)" title="Ввод программы (stdin)" aria-expanded="false" aria-controls={stdinPanelId}>
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M7 9h.01M11 9h.01M15 9h.01M7 12h.01M11 12h.01M15 12h.01M8 15h8"></path></svg>
+    </button>
+    <button class="run" type="button" aria-label="Скомпилировать и запустить" title="Скомпилировать и запустить">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5a1 1 0 0 1 1.5-.86l10 6.5a1 1 0 0 1 0 1.72l-10 6.5A1 1 0 0 1 8 18.5z"></path></svg>
+    </button>
+    <button class="stop" type="button" aria-label="Остановить" title="Остановить" disabled hidden>
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"></rect></svg>
+    </button>
   </div>
-
-  <div class="editor-toolbar">
-    <span class="editor-label">Исходный код C++</span>
-    <span class="status" id={statusId} role="status" aria-live="polite">Загружаю Monaco и clangd…</span>
-  </div>
+  <span class="status" id={statusId} role="status" aria-live="polite">Загружаю Monaco и clangd…</span>
+  <span class="run-status" role="status" aria-live="polite">Готово к запуску</span>
   <!-- Monaco manages its own layout; exclude it from Starlight's markdown spacing. -->
   <div class="editor-frame not-content">
     <div class="monaco-editor" id={editorId} aria-label="Редактор кода"></div>
@@ -34,16 +34,11 @@ const stdinId = `${safeId}-stdin`;
   <textarea class="initial-code" hidden>{initialCode}</textarea>
   <div class="problems" aria-live="polite"></div>
   <pre class="clangd-log" hidden></pre>
-  <div class="toolbar">
-    <button class="run" type="button">Скомпилировать и запустить</button>
-    <button class="stop" type="button" disabled>Остановить</button>
-    <span class="run-status" role="status" aria-live="polite">Готово к запуску</span>
+  <div class="stdin-panel" id={stdinPanelId} hidden>
+    <label for={stdinId}>Ввод программы (stdin)</label>
+    <textarea id={stdinId} class="stdin" spellcheck="false"></textarea>
   </div>
-  <label for={stdinId}>Ввод программы (stdin)</label>
-  <textarea id={stdinId} class="stdin" spellcheck="false"></textarea>
-  <div class="output-heading"><span id={outputLabelId} class="output-label">Вывод и сообщения компилятора</span><span>Предел выполнения программы — 10 секунд</span></div>
-  <pre id={outputId} class="output" aria-labelledby={outputLabelId} aria-live="polite" tabindex="0"></pre>
-  <p class="note">При первом запуске браузер скачает компилятор; исходный код компилируется в браузере. Ввод задаётся заранее в поле stdin.</p>
+  <pre id={outputId} class="output" hidden aria-label="Вывод и сообщения компилятора" aria-live="polite" tabindex="0"></pre>
 </section>
 
 <script>
@@ -51,35 +46,29 @@ const stdinId = `${safeId}-stdin`;
 </script>
 
 <style>
-  .compiler { --panel: var(--sl-color-gray-6, #f5f6f8); --border: var(--sl-color-gray-5, #d7dbe2); margin: 2rem 0; padding: clamp(1rem, 3vw, 1.5rem); border: 1px solid var(--border); border-radius: 1rem; background: var(--sl-color-bg, #fff); box-shadow: 0 12px 36px #0000000c; }
-  .intro { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
-  .eyebrow { margin: 0; color: var(--sl-color-accent, #6750a4); font-size: .78rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
-  h2 { margin: .25rem 0; font-size: 1.5rem; }
-  .intro p:not(.eyebrow) { margin: .25rem 0 0; color: var(--sl-color-gray-2, #444); }
-  .standard { flex: none; padding: .4rem .65rem; border-radius: 999px; background: var(--panel); font-size: .78rem; font-weight: 650; }
-  .editor-toolbar { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin: 1rem 0 .35rem; }
-  .editor-label, .output-label { font-weight: 650; }
-  .status { color: var(--sl-color-gray-2, #555); font-size: .82rem; }
-  .status[data-state='ready'] { color: #22863a; }
-  .status[data-state='error'] { color: #c43232; }
-  .editor-frame { min-height: 16rem; overflow: hidden; border: 1px solid var(--border); border-radius: .6rem; }
+  .compiler { --panel: var(--sl-color-gray-6, #f5f6f8); --border: var(--sl-color-gray-5, #d7dbe2); margin: 2rem 0; border: 1px solid var(--border); border-radius: .6rem; overflow: hidden; background: var(--sl-color-bg, #fff); }
+  .compiler [hidden] { display: none !important; }
+  .toolbar { display: flex; justify-content: flex-end; align-items: center; gap: .25rem; padding: .3rem; }
+  .toolbar button { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; padding: .6rem; border: 0; border-radius: .4rem; background: transparent; color: var(--sl-color-text, inherit); cursor: pointer; }
+  .toolbar button:hover { background: var(--panel); }
+  .toolbar button:focus-visible, .stdin:focus-visible, .output:focus-visible, .problems :global(.problem:focus-visible) { outline: 2px solid var(--sl-color-accent, #6750a4); outline-offset: -2px; }
+  .toolbar svg { width: 100%; height: 100%; }
+  .toolbar .run { color: var(--sl-color-accent, #6750a4); }
+  .toolbar .stop { color: var(--sl-color-text, inherit); }
+  .status, .run-status { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+  .status[data-state='error'] { position: static; display: block; width: auto; height: auto; margin: 0; padding: .6rem .8rem; overflow: visible; clip-path: none; white-space: normal; color: var(--sl-color-text, inherit); border-top: 1px solid var(--border); }
+  .editor-frame { min-height: 16rem; overflow: hidden; border-top: 1px solid var(--border); }
   .monaco-editor { width: 100%; height: var(--editor-height, 34rem); }
   .problems { max-height: 12rem; overflow: auto; }
-  .problems :global(.problem) { padding: .35rem .55rem; border-bottom: 1px solid var(--border); font: .82rem/1.5 ui-monospace, monospace; cursor: pointer; }
+  .problems :global(.problem) { display: block; width: 100%; padding: .45rem .65rem; border: 0; border-top: 1px solid var(--border); background: var(--panel); color: var(--sl-color-text, inherit); text-align: left; font: .82rem/1.5 ui-monospace, monospace; cursor: pointer; }
   .problems :global(.problem[data-severity='1']) { color: #d33; }
   .problems :global(.problem[data-severity='2']) { color: #a66b00; }
-  .clangd-log { white-space: pre-wrap; color: #c33; }
-  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: 1.25rem 0 1rem; }
-  .toolbar button { min-height: 2.6rem; padding: .55rem .9rem; border: 1px solid var(--border); border-radius: .55rem; background: var(--panel); color: var(--sl-color-text, inherit); font: inherit; font-weight: 650; cursor: pointer; }
-  .toolbar .run { border-color: var(--sl-color-accent, #6750a4); background: var(--sl-color-accent, #6750a4); color: var(--sl-color-accent-high, #fff); }
-  .toolbar button:disabled { cursor: not-allowed; opacity: .55; }
-  .run-status, .output-heading span:not(.output-label), .note { color: var(--sl-color-gray-2, #555); font-size: .8rem; }
-  label { display: block; margin: .8rem 0 .35rem; font-weight: 650; }
-  .stdin, .output { box-sizing: border-box; width: 100%; border: 1px solid var(--border); border-radius: .6rem; background: var(--panel); color: var(--sl-color-text, #16181d); font: .88rem/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; }
-  .stdin { display: block; min-height: 3.5rem; padding: .8rem; resize: vertical; }
-  .output-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .5rem; }
-  .output { min-height: 8rem; max-height: 24rem; overflow: auto; padding: .8rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .stdin-panel { padding: .7rem; border-top: 1px solid var(--border); }
+  .stdin-panel label { display: block; margin: 0 0 .4rem; font-size: .85rem; }
+  .stdin, .output { box-sizing: border-box; width: 100%; color: var(--sl-color-text, #16181d); font: .88rem/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; }
+  .stdin { display: block; min-height: 4rem; padding: .6rem; border: 1px solid var(--border); border-radius: .4rem; background: var(--panel); resize: vertical; }
+  .output { min-height: 4rem; max-height: 24rem; margin: 0; overflow: auto; padding: .8rem; border: 0; border-top: 1px solid var(--border); background: var(--panel); white-space: pre-wrap; overflow-wrap: anywhere; }
   :global(.stream-stderr) { color: #c43232; }
   :global(.stream-system) { color: var(--sl-color-gray-2, #555); }
-  @media (max-width: 600px) { .intro, .editor-toolbar { flex-direction: column; align-items: flex-start; } .monaco-editor { height: min(var(--editor-height, 34rem), 34rem); } }
+  @media (max-width: 600px) { .monaco-editor { height: min(var(--editor-height, 34rem), 34rem); } }
 </style>

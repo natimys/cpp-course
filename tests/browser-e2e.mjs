@@ -4,6 +4,7 @@
 // Node 24+ is required. Runtime assets are served from the built site.
 // Set E2E_MULTI_ONLY=1 to run only the two-instance scenario.
 // Set E2E_VISUAL_ONLY=1 to check the home page and editor geometry only.
+// Set E2E_MINIMAL_ONLY=1 to check the minimal UI without waiting for clangd.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -132,6 +133,7 @@ async function main() {
   async function run(label, expectedStatus, expectedOutput, index = 0) {
     const section = sectionAt(index);
     await evaluate(`${section}.querySelector('.run').click()`);
+    assert.ok(await evaluate(`!${section}.querySelector('.output').hidden`), `${label}: output must open on run`);
     await wait(`${label} completion`, `!${section}.querySelector('.run')?.disabled`);
     const status = await evaluate(`${section}.querySelector('.run-status').textContent`);
     const output = await evaluate(`${section}.querySelector('.output').innerText`);
@@ -142,7 +144,55 @@ async function main() {
   if (!process.env.E2E_MULTI_ONLY) {
   for (const pageUrl of [`http://127.0.0.1:${server.address().port}/cpp-course/`, url]) {
   await call('Page.navigate', { url: pageUrl });
-  await wait(`service worker isolation and visible Monaco on ${pageUrl}`, `(()=>{const s=document.querySelector('[data-cpp-compiler]');const r=s?.querySelector('.editor-frame')?.getBoundingClientRect();return !!(s?.dataset.mounted==='true' && navigator.serviceWorker.controller && crossOriginIsolated && s.querySelector('.monaco-editor .view-lines') && r?.width>0 && r?.height>0)})()`);
+  await wait(`visible Monaco on ${pageUrl}`, `(()=>{const s=document.querySelector('[data-cpp-compiler]');const r=s?.querySelector('.editor-frame')?.getBoundingClientRect();return !!(s?.dataset.mounted==='true' && (${process.env.E2E_MINIMAL_ONLY ? 'true' : 'navigator.serviceWorker.controller && crossOriginIsolated'}) && s.querySelector('.monaco-editor .view-lines') && r?.width>0 && r?.height>0)})()`);
+  const ui = await evaluate(`(()=>{
+    const s=document.querySelector('[data-cpp-compiler]'), run=s.querySelector('.run');
+    const visible=e=>!!(e && e.getClientRects().length && getComputedStyle(e).visibility!=='hidden');
+    return {
+      initial:s.querySelector('.initial-code')?.value,
+      editor:s.querySelector('.view-lines')?.innerText.replace(/\\u00a0/g,' '),
+      runVisible:visible(run), runLabel:run?.getAttribute('aria-label') || run?.getAttribute('title') || run?.innerText,
+      playIcon:!!run?.querySelector('svg, img, [class*="icon"]') || /[▶►▷]/.test(run?.innerText || ''),
+      runText:run?.innerText.trim(),
+      promo:s.innerText,
+      stdin:!!s.querySelector('textarea.stdin'), output:!!s.querySelector('.output'),
+      stop:!!s.querySelector('button.stop'),
+    };
+  })()`);
+  assert.ok(ui.initial?.includes('int main()') && ui.editor?.includes('int main()'), `initialCode must be present in the editor: ${JSON.stringify(ui)}`);
+  const marker = pageUrl === url ? 'Привет, мир!' : 'Как тебя зовут?';
+  assert.ok(ui.initial.includes(marker) && ui.editor.includes(marker), `custom initialCode must appear in Monaco: ${JSON.stringify(ui)}`);
+  assert.ok(ui.runVisible && ui.runLabel && ui.playIcon && (!ui.runText || /^[▶►▷]$/.test(ui.runText)), `run must be an accessible visible play-icon button: ${JSON.stringify(ui)}`);
+  for (const promo of ['Интерактивная практика', 'Редактор Monaco с поддержкой диагностики и дополнения кода от clangd.', 'C++20 · clangd · WASM']) {
+    assert.ok(!ui.promo.includes(promo), `compiler must not show promotional text: ${promo}`);
+  }
+  assert.ok(ui.stdin && ui.output && ui.stop, `stdin, output and stop controls must remain available: ${JSON.stringify(ui)}`);
+  const inputState = await evaluate(`(()=>{
+    const s=document.querySelector('[data-cpp-compiler]'), input=s.querySelector('.stdin');
+    const toggle=s.querySelector('[aria-controls="'+CSS.escape(input.closest('[hidden]')?.id || '')+'"]');
+    if (!toggle) return {toggle:false};
+    toggle.click();
+    const expanded=toggle.getAttribute('aria-expanded'), visible=input.getClientRects().length>0;
+    input.value='42'; toggle.click(); toggle.click();
+    return {toggle:true, expanded, visible, value:input.value};
+  })()`);
+  assert.deepEqual(inputState, {toggle:true, expanded:'true', visible:true, value:'42'}, `stdin panel must open and preserve input: ${JSON.stringify(inputState)}`);
+  console.log(`PASS minimal compiler UI and custom initialCode on ${pageUrl}`);
+  if (process.env.E2E_MINIMAL_ONLY) {
+    if (pageUrl === url) {
+      await wait('service worker isolation before execution', `(()=>{const s=document.querySelector('[data-cpp-compiler]');return !!(crossOriginIsolated && navigator.serviceWorker.controller && s?.dataset.mounted==='true' && s.querySelector('.view-lines'))})()`);
+      await setCode('#include <iostream>\nint main(){ int x; std::cin >> x; std::cout << "twice=" << x*2 << "\\n"; }');
+      await evaluate(`document.querySelector('.stdin').value='21\\n'`);
+      await run('C++ stdin', 'код завершения 0', /twice=42/);
+      await setCode('int main() { while(true) {} }');
+      await evaluate(`document.querySelector('.run').click()`);
+      await wait('stop visible and enabled', `(()=>{const e=document.querySelector('.stop');return e && !e.hidden && !e.disabled})()`);
+      await evaluate(`document.querySelector('.stop').click()`);
+      await wait('stop ends execution', `document.querySelector('.run-status')?.textContent==='Остановлено' && !document.querySelector('.run').disabled && document.querySelector('.stop').disabled`);
+      assert.match(await evaluate(`document.querySelector('.output').innerText`), /Выполнение остановлено/);
+    }
+    continue;
+  }
   await setCode('int alpha = 1;\nint beta = 2;\nint gamma = 3;', 0, 'gamma');
   const geometry = await evaluate(`(()=>{
     const section=document.querySelector('[data-cpp-compiler]');
@@ -164,7 +214,7 @@ async function main() {
   assert.ok(geometry.text.top >= geometry.frame.top && geometry.text.bottom <= geometry.frame.bottom, `typed text must be visible inside editor: ${JSON.stringify(geometry)}`);
   console.log(`PASS typed Monaco text and caret geometry on ${pageUrl}`);
   }
-  if (process.env.E2E_VISUAL_ONLY) return;
+  if (process.env.E2E_VISUAL_ONLY || process.env.E2E_MINIMAL_ONLY) return;
   await wait('clangd initializes', `document.querySelector('.status')?.dataset.state==='ready'`);
   await setCode('#include <iostream>\nint main(){ std::cout << missing_name; }');
   await wait('clangd diagnostic', `document.querySelector('.problems')?.innerText.includes('missing_name')`);

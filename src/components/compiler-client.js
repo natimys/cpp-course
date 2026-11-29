@@ -32,9 +32,16 @@ function mount(section) {
   const stopButton = section.querySelector('.stop');
   const runStatus = section.querySelector('.run-status');
   const stdin = section.querySelector('.stdin');
+  const stdinToggle = section.querySelector('.stdin-toggle');
+  const stdinPanel = section.querySelector('.stdin-panel');
   const output = section.querySelector('.output');
-  if (!editorHost || !initialCode || !status || !problems || !log || !runButton || !stopButton || !runStatus || !stdin || !output) return;
+  if (!editorHost || !initialCode || !status || !problems || !log || !runButton || !stopButton || !runStatus || !stdin || !stdinToggle || !stdinPanel || !output) return;
   section.dataset.mounted = 'true';
+  stdinToggle.addEventListener('click', () => {
+    stdinPanel.hidden = !stdinPanel.hidden;
+    stdinToggle.setAttribute('aria-expanded', String(!stdinPanel.hidden));
+    if (!stdinPanel.hidden) stdin.focus();
+  });
   const instance = section.dataset.instance;
   const model = monaco.editor.createModel(initialCode.value, 'cpp', monaco.Uri.parse(`file:///home/web_user/${instance}.cpp`));
   const editor = monaco.editor.create(editorHost, {
@@ -96,7 +103,7 @@ function mount(section) {
       }
       status.textContent = diagnostics.length ? `clangd: ${diagnostics.length} замечаний` : 'clangd подключён · ошибок нет';
     } else if (message.method === 'window/logMessage' || message.method === 'window/showMessage') {
-      log.hidden = false; log.textContent += `${message.params.message}\n`;
+      log.textContent += `${message.params.message}\n`;
     } else if (message.method && message.id !== undefined) {
       write({ jsonrpc: '2.0', id: message.id, result: null });
     }
@@ -191,11 +198,18 @@ function mount(section) {
   function finish(message) {
     clearTimeout(runTimer); runTimer = undefined;
     runWorker?.terminate(); runWorker = undefined;
-    runButton.disabled = false; stopButton.disabled = true; runStatus.textContent = message;
+    const restoreFocus = document.activeElement === stopButton;
+    runButton.disabled = false; runButton.hidden = false;
+    stopButton.disabled = true; stopButton.hidden = true; runStatus.textContent = message;
+    if (restoreFocus) runButton.focus();
   }
   runButton.addEventListener('click', () => {
     if (runWorker || disposed) return;
-    output.replaceChildren(); runButton.disabled = true; stopButton.disabled = false; runStatus.textContent = 'Подготовка компилятора…';
+    const moveFocus = document.activeElement === runButton;
+    output.replaceChildren(); output.hidden = false;
+    runButton.disabled = true; runButton.hidden = true;
+    stopButton.disabled = false; stopButton.hidden = false; runStatus.textContent = 'Подготовка компилятора…';
+    if (moveFocus) stopButton.focus();
     try {
       runWorker = new Worker(compilerWorkerUrl, { type: 'module', name: `cpp-run-${instance}` });
       runWorker.onmessage = ({ data }) => {

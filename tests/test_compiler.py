@@ -32,8 +32,7 @@ class BrowserCompilerTest(unittest.TestCase):
         page = ROOT / 'dist/compiler/index.html'
         self.assertTrue(page.is_file())
         text = page.read_text()
-        self.assertIn('Скомпилировать и запустить', text)
-        self.assertIn('Monaco', text)
+        self.assertIn('data-cpp-compiler', text)
         self.assertNotIn('Compiler Explorer', text)
         self.assertTrue((ROOT / 'dist/coi-serviceworker.min.js').is_file())
         self.assertTrue((ROOT / 'dist/cpp-compiler/clang-worker.mjs').is_file())

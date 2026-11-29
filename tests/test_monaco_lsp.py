@@ -34,7 +34,6 @@ class MonacoClangTest(unittest.TestCase):
         page = ROOT / 'dist/compiler/index.html'
         self.assertTrue(page.is_file())
         text = page.read_text()
-        self.assertIn('Monaco', text)
         self.assertIn('data-cpp-compiler', text)
         self.assertTrue((ROOT / 'dist/lsp/clangd.wasm.parts.json').is_file())
         self.assertTrue((ROOT / 'dist/lsp/clangd-worker.js').is_file())
