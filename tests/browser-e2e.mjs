@@ -5,6 +5,7 @@
 // Set E2E_MULTI_ONLY=1 to run only the two-instance scenario.
 // Set E2E_VISUAL_ONLY=1 to check the home page and editor geometry only.
 // Set E2E_MINIMAL_ONLY=1 to check the minimal UI without waiting for clangd.
+// Set E2E_STYLE_ONLY=1 for toolbar geometry/style checks; E2E_STYLE_URL can target a deployed page.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -141,10 +142,57 @@ async function main() {
     assert.match(output, expectedOutput, `${label}: unexpected output: ${output}`);
   }
 
+  async function checkToolbar(pageUrl) {
+    const originalTheme = await evaluate(`document.documentElement.getAttribute('data-theme')`);
+    for (const width of [375, 1280]) {
+      await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      for (const theme of ['light', 'dark']) {
+        const style = await evaluate(`(()=>{
+          document.documentElement.dataset.theme=${JSON.stringify(theme)};
+          const s=document.querySelector('[data-cpp-compiler]'), run=s.querySelector('.run'), input=s.querySelector('.stdin-toggle');
+          const rect=e=>{const r=e.getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right,width:r.width,height:r.height}};
+          const css=getComputedStyle(run), icon=getComputedStyle(run.querySelector('svg'));
+          const background=getComputedStyle(s).backgroundColor;
+          return {run:rect(run),input:rect(input),color:icon.color,background,border:css.borderTopColor,borderWidth:parseFloat(css.borderTopWidth),borderStyle:css.borderTopStyle,marginTop:css.marginTop};
+        })()`);
+        const rgb = value => {
+          const channels = value.match(/[\d.]+/g)?.map(Number);
+          assert.ok(channels?.length >= 3 && (channels.length < 4 || channels[3] === 1), `expected opaque RGB color: ${value}`);
+          return channels.slice(0, 3);
+        };
+        const luminance = color => rgb(color).map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
+        const contrast = (a, b) => { const x = luminance(a), y = luminance(b); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); };
+        const [r, g, b] = rgb(style.color);
+        console.log(`Toolbar ${pageUrl} ${width}px ${theme}: ${JSON.stringify(style)}`);
+        assert.ok(Math.abs(style.run.top - style.input.top) < 1 && Math.abs(style.run.bottom - style.input.bottom) < 1, `play and stdin must align: ${JSON.stringify(style)}`);
+        assert.ok(style.run.left >= style.input.right && style.run.width >= 40 && style.run.height >= 40, `toolbar buttons must be adjacent and usable: ${JSON.stringify(style)}`);
+        assert.ok(g >= 120 && g > r * 1.5 && g > b * 1.5, `play icon must be bright green: ${JSON.stringify(style)}`);
+        assert.ok(contrast(style.color, style.background) >= 3, `play icon must contrast with the panel: ${JSON.stringify(style)}`);
+        assert.ok(style.borderWidth >= 1 && style.borderStyle !== 'none' && contrast(style.border, style.background) >= 3, `play border must be clearly visible: ${JSON.stringify(style)}`);
+      }
+    }
+    await call('Emulation.clearDeviceMetricsOverride');
+    await evaluate(`(()=>{const theme=${JSON.stringify(originalTheme)}; if(theme===null) document.documentElement.removeAttribute('data-theme'); else document.documentElement.dataset.theme=theme})()`);
+    console.log(`PASS toolbar geometry and styling on ${pageUrl}`);
+  }
+
+  if (process.env.E2E_STYLE_ONLY) {
+    // Style checks do not need client JS; avoid service-worker reload races.
+    await call('Emulation.setScriptExecutionDisabled', { value: true });
+    for (const pageUrl of process.env.E2E_STYLE_URL ? [process.env.E2E_STYLE_URL] : [`http://127.0.0.1:${server.address().port}/cpp-course/`, url]) {
+      await call('Page.navigate', { url: pageUrl });
+      await wait(`toolbar on ${pageUrl}`, `!!document.querySelector('[data-cpp-compiler] .run svg')`);
+      await checkToolbar(pageUrl);
+    }
+    assert.deepEqual(exceptions, [], `uncaught page exceptions: ${JSON.stringify(exceptions)}`);
+    return;
+  }
+
   if (!process.env.E2E_MULTI_ONLY) {
   for (const pageUrl of [`http://127.0.0.1:${server.address().port}/cpp-course/`, url]) {
   await call('Page.navigate', { url: pageUrl });
   await wait(`visible Monaco on ${pageUrl}`, `(()=>{const s=document.querySelector('[data-cpp-compiler]');const r=s?.querySelector('.editor-frame')?.getBoundingClientRect();return !!(s?.dataset.mounted==='true' && (${process.env.E2E_MINIMAL_ONLY ? 'true' : 'navigator.serviceWorker.controller && crossOriginIsolated'}) && s.querySelector('.monaco-editor .view-lines') && r?.width>0 && r?.height>0)})()`);
+  await checkToolbar(pageUrl);
   const ui = await evaluate(`(()=>{
     const s=document.querySelector('[data-cpp-compiler]'), run=s.querySelector('.run');
     const visible=e=>!!(e && e.getClientRects().length && getComputedStyle(e).visibility!=='hidden');
