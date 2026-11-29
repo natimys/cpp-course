@@ -181,7 +181,7 @@ async function main() {
     await call('Emulation.setScriptExecutionDisabled', { value: true });
     for (const pageUrl of process.env.E2E_STYLE_URL ? [process.env.E2E_STYLE_URL] : [`http://127.0.0.1:${server.address().port}/cpp-course/`, url]) {
       await call('Page.navigate', { url: pageUrl });
-      await wait(`toolbar on ${pageUrl}`, `!!document.querySelector('[data-cpp-compiler] .run svg')`);
+      await wait(`toolbar on ${pageUrl}`, `document.readyState === 'complete' && !!document.querySelector('[data-cpp-compiler] .run svg')`);
       await checkToolbar(pageUrl);
     }
     assert.deepEqual(exceptions, [], `uncaught page exceptions: ${JSON.stringify(exceptions)}`);
