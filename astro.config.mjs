@@ -22,6 +22,7 @@ export default defineConfig({
         { label: 'Переменные и типы данных', slug: 'variables' },
         { label: 'Ввод и вывод', slug: 'input-output' },
         { label: 'Арифметические операции', slug: 'arithmetic' },
+        { label: 'Преобразования типов', slug: 'type-conversions' },
         { label: 'Условия', slug: 'conditions' },
       ] },
     ],
